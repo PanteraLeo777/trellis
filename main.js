@@ -1,18 +1,70 @@
 const canvas = document.getElementById('c');
 const screen = canvas.getContext('2d');
-canvas.width = window.innerWidth;
-canvas.height = window.innerHeight;
 
-window.addEventListener('resize', () => {
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
-});
+let bgPixelBuffer = null;
 
-// 1. SETUP THE BACKGROUND IMAGE
+// --- 1. ASPECT RATIO CROPPING (PREVENTS IMAGE SQUISHING) ---
+function getBgDrawParams() {
+  const targetW = window.innerWidth;
+  const targetH = window.innerHeight * 0.63;
+  const imgW = bgImage.naturalWidth;
+  const imgH = bgImage.naturalHeight;
+
+  const targetAR = targetW / targetH;
+  const imgAR = imgW / imgH;
+
+  let sx, sy, sWidth, sHeight;
+
+  if (targetAR > imgAR) {
+    // Screen is wider than image: crop top and bottom
+    sWidth = imgW;
+    sHeight = imgW / targetAR;
+    sx = 0;
+    sy = imgH - sHeight;
+  } else {
+    // Screen is narrower (mobile portrait): crop left and right
+    sHeight = imgH;
+    sWidth = imgH * targetAR;
+    sx = (imgW - sWidth) / 2;
+    sy = 0;
+  }
+
+  return { sx, sy, sWidth, sHeight, dx: 0, dy: 0, dWidth: targetW, dHeight: targetH };
+}
+
+// --- 2. HIGH-DPI CANVAS SCALING & PIXEL BUFFER ---
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  
+  canvas.width = Math.floor(window.innerWidth * dpr);
+  canvas.height = Math.floor(window.innerHeight * dpr);
+  canvas.style.width = `${window.innerWidth}px`;
+  canvas.style.height = `${window.innerHeight}px`;
+  
+  screen.scale(dpr, dpr);
+  updatePixelBuffer();
+}
+
+window.addEventListener('resize', resizeCanvas);
+
+function updatePixelBuffer() {
+  if (!bgImage.complete || bgImage.naturalWidth === 0) return;
+  const offscreen = document.createElement('canvas');
+  offscreen.width = window.innerWidth;
+  offscreen.height = window.innerHeight;
+  const ctx = offscreen.getContext('2d');
+
+  // Draw crop slice into offscreen buffer so reflection sampling matches the screen perfectly
+  const p = getBgDrawParams();
+  ctx.drawImage(bgImage, p.sx, p.sy, p.sWidth, p.sHeight, p.dx, p.dy, p.dWidth, p.dHeight);
+
+  bgPixelBuffer = ctx.getImageData(0, 0, window.innerWidth, window.innerHeight).data;
+}
+
 const bgImage = new Image();
 bgImage.crossOrigin = "Anonymous"; 
-// INSERT YOUR IMAGE FILE NAME / URL BELOW
 bgImage.src = 'background.jpg'; 
+bgImage.onload = () => updatePixelBuffer();
 
 class Vec3 {
   constructor(x, y, z){
@@ -35,77 +87,69 @@ class Face {
     this.v2 = v2; 
     this.v3 = v3; 
     this.color = color;
-    this.stroke = stroke
+    this.stroke = stroke;
   }
 }
 
+// --- 3. FPS LIMITED RENDER LOOP ---
 let t = 0;
-function loop(){
-    for (let point of point_queue){
-      point.y = wave_function(point.x, point.z, t) + 100;
-    }
+let lastTime = 0;
+const targetFPS = 30;
+const frameInterval = 1000 / targetFPS;
 
-    screen.clearRect(0, 0, canvas.width, canvas.height);
-    draw_background();
-    draw_faces(back_faces);
-    reflect(water_face_queue);
-    draw_faces(water_face_queue);
-    requestAnimationFrame(loop);
-    t++;
+function loop(currentTime){
+  requestAnimationFrame(loop);
+
+  // Throttle frame execution to 30 FPS
+  const delta = currentTime - lastTime;
+  if (delta < frameInterval) return;
+  lastTime = currentTime - (delta % frameInterval);
+
+  for (let point of point_queue){
+    point.y = wave_function(point.x, point.z, t) + 100;
+  }
+
+  screen.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  draw_background();
+  draw_faces(back_faces);
+  reflect(water_face_queue);
+  draw_faces(water_face_queue);
+  
+  t += 0.3; 
 }
 
-function wave_function(x, z, t) {
-  // Wave configurations: [dirX, dirZ, spatial frequency, speed, amplitude, crest sharpness]
-  const waves = [
-    { dx:  0.81, dz:  0.58, freq: 0.025, speed: 0.030, amp: 4.5, sharp: 2.0 },
-    { dx: -0.59, dz:  0.80, freq: 0.047, speed: 0.042, amp: 2.3, sharp: 2.0 },
-    { dx:  0.31, dz: -0.95, freq: 0.089, speed: 0.061, amp: 1.1, sharp: 1.5 },
-    { dx: -0.92, dz: -0.38, freq: 0.153, speed: 0.088, amp: 0.5, sharp: 1.0 },
-    { dx:  0.48, dz:  0.87, freq: 0.271, speed: 0.125, amp: 0.2, sharp: 1.0 }
-  ];
+const WAVE_CONFIG = [
+  { dfx:  0.81 * 0.009, dfz:  0.58 * 0.009, speed: 0.065, amp: 3, sharp: 2 },
 
+  { dfx: -0.59 * 0.016, dfz:  0.80 * 0.016, speed: 0.10, amp:  2.5, sharp: 1.1 },
+  
+  { dfx:  0.2 * 0.028, dfz: -0.95 * 0.028, speed: 0.076, amp:  3.2, sharp: 1.0 },
+
+  { dfx: -0.92 * 0.045, dfz: -0.38 * 0.045, speed: 0.26, amp:  1.7, sharp: 2.0 }
+];
+
+function wave_function(x, z, t) {
   let totalHeight = 0;
 
-  for (let i = 0; i < waves.length; i++) {
-    const w = waves[i];
-    
-    // 1. Calculate dot product to steer wave along arbitrary angles
-    const phase = (x * w.dx + z * w.dz) * w.freq + t * w.speed;
-    
-    // 2. Compute base sine wave mapped to range [0, 1]
+  for (let i = 0; i < WAVE_CONFIG.length; i++) {
+    const w = WAVE_CONFIG[i];
+    const phase = x * w.dfx + z * w.dfz + t * w.speed;
     let wave = (Math.sin(phase) + 1) * 0.5;
-
-    // 3. Apply power function to create sharp peak crests and broad flat troughs
-    if (w.sharp > 1) {
+    if (w.sharp !== 1.0) {
       wave = Math.pow(wave, w.sharp);
     }
 
-    // 4. Scale back to [-amp, amp] range and accumulate
     totalHeight += (wave * 2 - 1) * w.amp;
   }
 
   return totalHeight;
 }
 
-function draw_point(x, y, size = 4, color = '#ff0055') {
-  screen.fillStyle = color;
-  screen.fillRect(x - size / 2, y - size / 2, size, size);
-}
-
-function draw_line(x1, y1, x2, y2, color = '#ffffff', width = 10){
-  screen.strokeStyle = color;
-  screen.lineWidth = width;
-  screen.beginPath();
-  screen.moveTo(x1, y1);
-  screen.lineTo(x2, y2);
-  screen.stroke();
-}
-
 function flatten(face) {
-  const cx = canvas.width / 2;
-  const cy = canvas.height / 2;
+  const cx = window.innerWidth / 2;
+  const cy = window.innerHeight / 2;
   const FOCAL_RATIO = 1.3; 
-  const focalLength = canvas.height * FOCAL_RATIO;
+  const focalLength = window.innerHeight * FOCAL_RATIO;
 
   let v1 = new Vec2((face.v1.x * focalLength) / face.v1.z + cx, (face.v1.y * focalLength) / face.v1.z + cy);
   let v2 = new Vec2((face.v2.x * focalLength) / face.v2.z + cx, (face.v2.y * focalLength) / face.v2.z + cy);
@@ -124,12 +168,14 @@ function draw_faces(face_queue){
   for (let tuple of depth_queue.sort((a,b) => b[0] - a[0])){
     const f = flatten(tuple[1]);
     screen.fillStyle = f.color;
-    if (f.stroke == false){
+    
+    if (f.stroke === false){
       screen.strokeStyle = f.color;
       screen.lineWidth = 1;
     } else {
-      screen.strokeStyle = '#101010';
-      screen.lineWidth = 0.2;
+      // Clean 1px stroke with low alpha for crisp, non-blurry wireframes
+      screen.strokeStyle = 'rgba(16, 16, 16, 0.25)';
+      screen.lineWidth = 1;
     }
 
     screen.beginPath();
@@ -143,19 +189,17 @@ function draw_faces(face_queue){
   }
 }
 
-// 2. MODIFIED BACKGROUND DRAWING
 function draw_background(){
   if (bgImage.complete && bgImage.naturalWidth !== 0) {
-    // Draws the image to replace the sky area
-    screen.drawImage(bgImage, 0, 0, canvas.width, canvas.height * 0.62);
+    const p = getBgDrawParams();
+    screen.drawImage(bgImage, p.sx, p.sy, p.sWidth, p.sHeight, p.dx, p.dy, p.dWidth, p.dHeight);
   } else {
-    // Fallback gradient while the image loads
-    const grad = screen.createLinearGradient(0, 0, 0, canvas.height);
+    const grad = screen.createLinearGradient(0, 0, 0, window.innerHeight);
     grad.addColorStop(0.0, '#0a0d1a');
     grad.addColorStop(0.4, '#1e395c');
     grad.addColorStop(0.7, '#c07000');
     screen.fillStyle = grad;
-    screen.fillRect(0, 0, canvas.width, canvas.height*0.62);
+    screen.fillRect(0, 0, window.innerWidth, window.innerHeight * 0.62);
   }
 }
 
@@ -178,53 +222,38 @@ function mix_colors(hex1, hex2) {
   return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
 }
 
-function get_color(x, y) {
-  const px = Math.floor(x);
-  const py = Math.floor(y);
-
-  if (px < 0 || px >= canvas.width || py < 0 || py >= canvas.height) {
-    return '#000000';
-  }
-
-  const pixel = screen.getImageData(px, py, 1, 1).data;
-  const r = pixel[0];
-  const g = pixel[1];
-  const b = pixel[2];
-
-  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
-}
 
 function get_average_color(centerX, centerY, width = 16, height = 16) {
-  // 1. Calculate top-left corner and clamp sampling area within canvas bounds
+  if (!bgPixelBuffer) return '#1e3960';
+
+  const w = Math.floor(window.innerWidth);
+  const h = Math.floor(window.innerHeight);
+
   const startX = Math.max(0, Math.floor(centerX - width / 2));
   const startY = Math.max(0, Math.floor(centerY - height / 2));
-  const actualWidth = Math.min(canvas.width - startX, width);
-  const actualHeight = Math.min(canvas.height - startY, height);
+  const actualWidth = Math.min(w - startX, width);
+  const actualHeight = Math.min(h - startY, height);
 
-  if (actualWidth <= 0 || actualHeight <= 0) {
-    return '#000000';
+  if (actualWidth <= 0 || actualHeight <= 0) return '#1e3960';
+
+  let sumR = 0, sumG = 0, sumB = 0, count = 0;
+
+  for (let y = startY; y < startY + actualHeight; y++) {
+    for (let x = startX; x < startX + actualWidth; x++) {
+      const idx = (y * w + x) * 4;
+      sumR += bgPixelBuffer[idx];
+      sumG += bgPixelBuffer[idx + 1];
+      sumB += bgPixelBuffer[idx + 2];
+      count++;
+    }
   }
 
-  // 2. Retrieve all pixel data in the area at once
-  const pixels = screen.getImageData(startX, startY, actualWidth, actualHeight).data;
-  const totalPixels = actualWidth * actualHeight;
+  if (count === 0) return '#1e3960';
 
-  let sumR = 0, sumG = 0, sumB = 0;
+  const r = Math.round(sumR / count);
+  const g = Math.round(sumG / count);
+  const b = Math.round(sumB / count);
 
-  // 3. Step through array in 4-byte chunks [R, G, B, A]
-  for (let i = 0; i < pixels.length; i += 4) {
-    // Squaring values prevents muddy color averages (gamma-accurate blending)
-    sumR += pixels[i] ** 2;
-    sumG += pixels[i + 1] ** 2;
-    sumB += pixels[i + 2] ** 2;
-  }
-
-  // 4. Calculate root-mean-square averages
-  const r = Math.round(Math.sqrt(sumR / totalPixels));
-  const g = Math.round(Math.sqrt(sumG / totalPixels));
-  const b = Math.round(Math.sqrt(sumB / totalPixels));
-
-  // 5. Convert to 6-digit hex format
   return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
 }
 
@@ -242,14 +271,14 @@ function intersect_with_backplane(point, vector){
   const hitY = point.y + vector.y * t;
   const hitZ = 2000;
 
-  const cx = canvas.width / 2;
-  const cy = canvas.height / 2;
-  const focalLength = canvas.height;
+  const cx = window.innerWidth / 2;
+  const cy = window.innerHeight / 2;
+  const focalLength = window.innerHeight;
 
   let screenX = (hitX * focalLength) / hitZ + cx;
   let screenY = (hitY * focalLength) / hitZ + cy;
 
-  if (screenX >= 0 && screenX < canvas.width && screenY >= 0 && screenY < canvas.height) {
+  if (screenX >= 0 && screenX < window.innerWidth && screenY >= 0 && screenY < window.innerHeight) {
     return get_average_color(screenX, screenY);
   } else {
     return "#d6d7d0";
@@ -323,7 +352,6 @@ for (let r = 0; r < size_z - 1; r++) {
 }
 
 let back_faces = [];
-// Note: Original hardcoded mountains and sun have been removed 
-// so your image background isn't blocked out.
 
-loop();
+resizeCanvas();
+requestAnimationFrame(loop);
