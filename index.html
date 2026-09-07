@@ -5,7 +5,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Limelight&family=Notable&display=swap" rel="stylesheet">
   <meta charset="UTF-8">
-  <title>Trellis</title>
+  <title>GLSL Shader</title>
   <style>
     * { 
       margin: 0; 
@@ -50,6 +50,8 @@
   <script>
     const RENDER_HEIGHT = 180;
     const RENDER_WIDTH = 320;
+    let aspectRatio = window.innerHeight/window.innerWidth;
+    const RENDERAR = 180/320;
 
     const offscreenCanvas = document.createElement('canvas');
     offscreenCanvas.width = RENDER_WIDTH;
@@ -63,6 +65,9 @@
       const dpr = window.devicePixelRatio || 1;
       canvas.width = canvas.clientWidth * dpr;
       canvas.height = canvas.clientHeight * dpr;
+
+      aspectRatio = window.innerHeight/window.innerWidth;
+      sandbox.setUniform('u_ratio', aspectRatio);
 
       ctx.imageSmoothingEnabled = false;
       ctx.webkitImageSmoothingEnabled = false;
@@ -83,6 +88,7 @@
     uniform vec2 u_resolution;
     uniform vec2 u_mouse;
     uniform float u_time;
+    uniform float u_ratio;
 
     float terrain(float x, float y) {
         float timer = 0.03 * u_time;
@@ -121,14 +127,30 @@
     void main() {
       contour();
 
+      float width = u_resolution.x;
+      float height = u_resolution.y;
+
+      float RENDERAR = 180.0/320.0;
+      if (u_ratio < RENDERAR){
+        width = u_resolution.x;
+        height = u_resolution.x * u_ratio;
+      } else {
+        width = u_resolution.y / u_ratio;
+        height = u_resolution.y;
+      }
+
       float distLeft   = gl_FragCoord.x;
-      float distRight  = u_resolution.x - gl_FragCoord.x;
+      float distRight  = width - gl_FragCoord.x;
       float distBottom = gl_FragCoord.y;
-      float distTop    = u_resolution.y - gl_FragCoord.y;
+      float distTop    = height - gl_FragCoord.y;
 
       float dist = min(min(distLeft, distRight), min(distBottom, distTop));
 
       float fade = 60.0;
+      if (width < 120.0){
+      fade = 20.0;
+      }
+      
       float k = clamp(dist / fade, 0.0, 1.0);
 
       gl_FragColor = mix(vec4(0.0, 0.0, 0.0, 1.0), gl_FragColor, k);
@@ -138,6 +160,8 @@
     sandbox.load(shaderCode);
 
     const startTime = performance.now();
+    sandbox.setUniform('u_ratio', aspectRatio);
+    
 
     function renderLoop() {
       const elapsedTime = (performance.now() - startTime) / 1000;
@@ -145,11 +169,21 @@
       sandbox.setUniform('u_time', elapsedTime);
       sandbox.render();
 
-      ctx.drawImage(
-        offscreenCanvas, 
-        0, 0, RENDER_WIDTH, RENDER_HEIGHT, 
-        0, 0, canvas.width, canvas.height
-      );
+      if (aspectRatio < RENDERAR) {
+
+        ctx.drawImage(
+          offscreenCanvas, 
+          0, 0, RENDER_WIDTH, RENDER_WIDTH * aspectRatio, 
+          0, 0, canvas.width, canvas.height
+        );
+
+      } else {
+        ctx.drawImage(
+          offscreenCanvas, 
+          0, 0, RENDER_HEIGHT / aspectRatio, RENDER_HEIGHT, 
+          0, 0, canvas.width, canvas.height
+        );
+      }
 
       requestAnimationFrame(renderLoop);
     }
