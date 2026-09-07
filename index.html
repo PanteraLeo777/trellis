@@ -1,5 +1,160 @@
 <!DOCTYPE html>
-<body style="margin:0; background:#111; overflow:hidden;">
-  <canvas id="c"></canvas>
-  <script src="main.js"></script>
+<html lang="en">
+<head>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Limelight&family=Notable&display=swap" rel="stylesheet">
+  <meta charset="UTF-8">
+  <title>GLSL Shader</title>
+  <style>
+    * { 
+      margin: 0; 
+      padding: 0; 
+      box-sizing: border-box; 
+    }
+    html, body { 
+      width: 100%; 
+      height: 100%; 
+      overflow: hidden; 
+      background: #000; 
+    }
+    canvas { 
+      width: 100vw; 
+      height: 100vh; 
+      display: block; 
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+    #ui-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      
+      color: rgb(233, 213, 189);
+      text-shadow: 0 2px 4px rgba(0, 0, 0, 0.8);
+      font-family: Notable;
+    }
+  </style>
+  <script src="GlslCanvas.js"></script>
+</head>
+<body>
+
+  <div id="ui-overlay">
+    <h1 style="position: absolute; top: 10%; right: 10%">TRELLIS</h1>
+  </div>
+
+  <canvas id="myCanvas"></canvas>
+
+  <script>
+    const RENDER_HEIGHT = 180;
+    const RENDER_WIDTH = 320;
+
+    const offscreenCanvas = document.createElement('canvas');
+    offscreenCanvas.width = RENDER_WIDTH;
+    offscreenCanvas.height = RENDER_HEIGHT;
+  
+    const canvas = document.getElementById('myCanvas');
+    const ctx = canvas.getContext('2d');
+    const sandbox = new GlslCanvas(offscreenCanvas);
+
+    function resizeCanvas() {
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = canvas.clientWidth * dpr;
+      canvas.height = canvas.clientHeight * dpr;
+
+      ctx.imageSmoothingEnabled = false;
+      ctx.webkitImageSmoothingEnabled = false;
+      ctx.mozImageSmoothingEnabled = false;
+      ctx.msImageSmoothingEnabled = false;
+    }
+
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    const shaderCode = `
+    #ifdef GL_ES
+    precision mediump float;
+    #endif
+
+    #define PI 3.14159265359
+
+    uniform vec2 u_resolution;
+    uniform vec2 u_mouse;
+    uniform float u_time;
+
+    float terrain(float x, float y) {
+        float timer = 0.03 * u_time;
+        float wave1 = sin(x + timer) * sin(y + timer);
+        float wave2 = 0.6 * sin(2.0 * x + 3.0 * y + 1.5 * timer) * sin(y - x + timer);
+        float wave3 = 0.2 * sin(8.0 * x - y + timer) * sin(5.0 * y + 5.0 * x + timer);
+        float wave4 = 0.05 * sin(12.0 * x + 3.0 * y + 3.0 * timer) * sin(-13.0 * y + 8.0 * x + timer);
+
+        return (wave1 + wave2 + wave3 + wave4) / 2.0;
+    }
+
+    void contour() {
+        vec2 st = gl_FragCoord.xy / u_resolution;
+
+        float height = abs(terrain(3.0 * st.x, 2.0 * st.y));
+
+        vec4 color2 = vec4(0.0539, 0.3069, 0.4012, 1.0);
+        vec4 color1 = vec4(0.0, 0.0231, 0.052, 1.0);
+
+        for (int k = 0; k < 10; k++) {
+            float i = float(k) * 0.1;
+            if (abs(height - i) < 0.01) {
+              if (abs(height - i) < 0.006) {
+                  gl_FragColor = vec4((i * color2 + (1.0-i) * color1).xyz, 0.3);
+                  return;
+              } else {
+                gl_FragColor = vec4((i * color2 + (1.0-i) * color1).xyz, 0.6);
+                return;
+              }
+            }
+        }
+
+        gl_FragColor = vec4(vec3(0), 1.0);
+    }
+
+    void main() {
+      contour();
+
+      float distLeft   = gl_FragCoord.x;
+      float distRight  = u_resolution.x - gl_FragCoord.x;
+      float distBottom = gl_FragCoord.y;
+      float distTop    = u_resolution.y - gl_FragCoord.y;
+
+      float dist = min(min(distLeft, distRight), min(distBottom, distTop));
+
+      float fade = 60.0;
+      float k = clamp(dist / fade, 0.0, 1.0);
+
+      gl_FragColor = mix(vec4(0.0, 0.0, 0.0, 1.0), gl_FragColor, k);
+      }
+    `;
+
+    sandbox.load(shaderCode);
+
+    const startTime = performance.now();
+
+    function renderLoop() {
+      const elapsedTime = (performance.now() - startTime) / 1000;
+
+      sandbox.setUniform('u_time', elapsedTime);
+      sandbox.render();
+
+      ctx.drawImage(
+        offscreenCanvas, 
+        0, 0, RENDER_WIDTH, RENDER_HEIGHT, 
+        0, 0, canvas.width, canvas.height
+      );
+
+      requestAnimationFrame(renderLoop);
+    }
+
+    renderLoop();
+  </script>
 </body>
+</html>
